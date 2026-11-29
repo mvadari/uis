@@ -91,6 +91,8 @@ Saved GitHub search queries across repos, shown as sortable tables.
 - Each view is a raw GitHub search query (`org:`, `repo:`, `label:`, `author:`, `@me`); the tool
   adds `is:pr` or `is:issue`
 - `@today`, `@today-7d` and `@today+7d` expand to dates
+- Type a one-off query in the query bar without saving a view; the `?q=` link reruns it, and
+  "Save as view" keeps it
 - Choose the columns and click a header to sort; each view remembers its sort
 - Views are saved in your browser; results are always fetched fresh
 - Export and import views as JSON

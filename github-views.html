@@ -104,6 +104,23 @@
                 font-weight: 600;
             }
 
+            .query-form {
+                display: flex;
+                gap: 8px;
+                margin-bottom: 12px;
+            }
+
+            .query-form input {
+                background: var(--color-canvas-default);
+                border: 1px solid var(--color-border-default);
+                border-radius: 6px;
+                color: var(--color-fg-default);
+                flex: 1;
+                font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+                font-size: 13px;
+                padding: 5px 10px;
+            }
+
             .auto-refresh-toggle {
                 align-items: center;
                 display: inline-flex;
@@ -281,7 +298,8 @@
                 <div>
                     <h1>GitHub Views</h1>
                     <div class="header-subtitle">
-                        Saved GitHub search queries across repos, shown as sortable tables
+                        Saved or one-off GitHub search queries across repos, shown as sortable
+                        tables
                     </div>
                 </div>
                 <div class="header-controls">
@@ -297,6 +315,16 @@
                 <button class="tab" role="tab" data-tab="prs" type="button">Pull requests</button>
                 <button class="tab" role="tab" data-tab="issues" type="button">Issues</button>
             </div>
+
+            <form class="query-form" id="queryForm">
+                <input
+                    type="search"
+                    id="adhocInput"
+                    aria-label="Ad hoc query"
+                    placeholder="Run a one-off query, e.g. repo:owner/name label:bug state:open"
+                />
+                <button class="btn" type="submit">Run</button>
+            </form>
 
             <div class="view-chips" id="viewChips"></div>
 
@@ -446,6 +474,10 @@
             let config = loadConfig();
             let activeTab = getQueryParam('tab') === 'issues' ? 'issues' : 'prs';
             let activeViewId = getQueryParam('view');
+            // An unsaved view for a query typed in the query bar. Null when a saved view is active.
+            let adhocView = getQueryParam('q')
+                ? makeView('adhoc', 'Ad hoc', getQueryParam('q'))
+                : null;
             let rows = [];
             let total = 0;
             let loadedAt = null;
@@ -487,6 +519,7 @@
             }
 
             function activeView() {
+                if (adhocView) return adhocView;
                 const views = config[activeTab];
                 return views.find((v) => v.id === activeViewId) || views[0] || null;
             }
@@ -601,6 +634,9 @@
                 });
                 const current = activeView();
                 $('viewChips').innerHTML =
+                    (adhocView
+                        ? '<button class="chip" type="button" data-view="adhoc" aria-pressed="true">Ad hoc</button>'
+                        : '') +
                     config[activeTab]
                         .map(
                             (v) =>
@@ -609,6 +645,7 @@
                         .join('') +
                     '<button class="chip" type="button" id="addViewButton">+ New view</button>';
                 $('editViewButton').hidden = !current;
+                $('editViewButton').textContent = adhocView ? 'Save as view' : 'Edit view';
             }
 
             function renderStatus() {
@@ -678,8 +715,11 @@
             function syncUrl() {
                 const url = new URL(window.location);
                 url.searchParams.set('tab', activeTab);
+                url.searchParams.delete('q');
+                url.searchParams.delete('view');
                 const view = activeView();
-                if (view) url.searchParams.set('view', view.id);
+                if (adhocView) url.searchParams.set('q', adhocView.query);
+                else if (view) url.searchParams.set('view', view.id);
                 window.history.replaceState({}, '', url);
             }
 
@@ -726,7 +766,24 @@
             }
 
             function selectView(id) {
+                if (id === 'adhoc') return;
+                adhocView = null;
+                $('adhocInput').value = '';
                 activeViewId = id;
+                loadView();
+            }
+
+            // An empty query goes back to the saved views.
+            function runAdhoc(query) {
+                query = query.trim();
+                if (!query) {
+                    if (!adhocView) return;
+                    adhocView = null;
+                } else if (adhocView) {
+                    adhocView.query = query;
+                } else {
+                    adhocView = makeView('adhoc', 'Ad hoc', query);
+                }
                 loadView();
             }
 
@@ -737,20 +794,23 @@
                     view.sort.key === key
                         ? { key, dir: view.sort.dir === 'asc' ? 'desc' : 'asc' }
                         : { key, dir: key === 'updated' || key === 'created' ? 'desc' : 'asc' };
-                saveConfig();
+                if (view !== adhocView) saveConfig();
                 renderTable();
             }
 
             // ---- View editor ----
 
+            // An ad hoc view opens as a new view with its query and columns filled in.
             function openViewEditor(view) {
-                editing = { tab: activeTab, view };
+                const source = view;
+                if (view === adhocView) view = null;
+                editing = { tab: activeTab, view, source };
                 $('viewModalTitle').textContent = view ? 'Edit view' : 'New view';
                 $('viewName').value = view ? view.name : '';
-                $('viewQuery').value = view ? view.query : '';
+                $('viewQuery').value = source ? source.query : '';
                 $('viewQueryHint').textContent =
                     `The tool adds is:${activeTab === 'prs' ? 'pr' : 'issue'}. Use repo:, org:, label:, author:, @me, @today-7d.`;
-                const cols = view ? view.columns : DEFAULT_COLUMNS;
+                const cols = source ? source.columns : DEFAULT_COLUMNS;
                 $('columnGrid').innerHTML = Object.entries(COLUMNS)
                     .map(
                         ([key, col]) =>
@@ -781,10 +841,13 @@
                 } else {
                     view = makeView(`v${Date.now().toString(36)}`, name, query);
                     view.columns = columns;
+                    if (editing.source) view.sort = { ...editing.source.sort };
                     config[editing.tab].push(view);
                 }
                 saveConfig();
                 Modal.close('viewModal');
+                adhocView = null;
+                $('adhocInput').value = '';
                 activeViewId = view.id;
                 loadView();
             }
@@ -893,6 +956,12 @@
                 setAutoRefresh(e.target.checked, refresh);
             });
             setAutoRefresh($('autoRefresh').checked, refresh);
+
+            $('queryForm').addEventListener('submit', (e) => {
+                e.preventDefault();
+                runAdhoc($('adhocInput').value);
+            });
+            if (adhocView) $('adhocInput').value = adhocView.query;
 
             syncTokenState();
             loadView();
