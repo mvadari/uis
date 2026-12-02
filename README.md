@@ -89,7 +89,8 @@ Saved GitHub search queries across repos, shown as sortable tables.
 
 - Separate tabs for pull requests and issues; pull requests open first
 - Each view is a raw GitHub search query (`org:`, `repo:`, `label:`, `author:`, `@me`); the tool
-  adds `is:pr` or `is:issue`
+  adds `is:pr` or `is:issue`, and `is:open` when the query has no `is:` or `state:`
+- Loads 100 results at a time; "Load 100 more" fetches the next page
 - `@today`, `@today-7d` and `@today+7d` expand to dates
 - Type a one-off query in the query bar without saving a view; the `?q=` link reruns it, and
   "Save as view" keeps it

@@ -193,6 +193,12 @@
                 overflow-wrap: anywhere;
             }
 
+            .load-more {
+                display: flex;
+                justify-content: center;
+                padding: 12px;
+            }
+
             .table-wrap {
                 background: var(--color-canvas-default);
                 border: 1px solid var(--color-border-default);
@@ -458,7 +464,7 @@
         <script>
             const CONFIG_KEY = 'github_views_config';
             const AUTO_REFRESH_KEY = 'github_views_auto_refresh';
-            const MAX_PAGES = 10; // The search API returns at most 1000 results.
+            const SEARCH_LIMIT = 1000; // The search API returns at most 1000 results.
 
             const COLUMNS = {
                 repo: { label: 'Repo', sort: (r) => r.repo.toLowerCase(), render: renderRepo },
@@ -533,6 +539,8 @@
             let rows = [];
             let total = 0;
             let loadedAt = null;
+            let loadedPages = 0;
+            let loadingMore = false;
             let requestSeq = 0;
             let editing = null; // { tab, view } or { tab, view: null } for a new view
 
@@ -588,32 +596,28 @@
                 });
             }
 
+            // Adds is:open unless the query already sets is: or state:.
             function fullQuery(tab, view) {
-                return `is:${tab === 'prs' ? 'pr' : 'issue'} ${expandDates(view.query.trim())}`;
+                const query = expandDates(view.query.trim());
+                const state = /(^|\s)-?(is|state):/i.test(query) ? '' : ' is:open';
+                return `is:${tab === 'prs' ? 'pr' : 'issue'}${state} ${query}`;
             }
 
-            // Returns { items, total }. Stops at the 1000-result search limit.
-            async function fetchAllPages(query) {
-                const items = [];
-                let totalCount = 0;
-                for (let page = 1; page <= MAX_PAGES; page++) {
-                    const url = `https://api.github.com/search/issues?q=${encodeURIComponent(query)}&per_page=100&page=${page}`;
-                    const response = await fetch(url, { headers: githubHeaders() });
-                    const data = await response.json();
-                    if (data.message) {
-                        const detail = (data.errors || []).map((e) => e.message).join('; ');
-                        let message = detail ? `${data.message}: ${detail}` : data.message;
-                        const reset = Number(response.headers.get('x-ratelimit-reset'));
-                        if ((response.status === 403 || response.status === 429) && reset) {
-                            message += ` (limit resets ${new Date(reset * 1000).toLocaleTimeString()})`;
-                        }
-                        throw new Error(message);
+            // Fetches one page of 100 results. Returns { items, total }.
+            async function fetchPage(query, page) {
+                const url = `https://api.github.com/search/issues?q=${encodeURIComponent(query)}&per_page=100&page=${page}`;
+                const response = await fetch(url, { headers: githubHeaders() });
+                const data = await response.json();
+                if (data.message) {
+                    const detail = (data.errors || []).map((e) => e.message).join('; ');
+                    let message = detail ? `${data.message}: ${detail}` : data.message;
+                    const reset = Number(response.headers.get('x-ratelimit-reset'));
+                    if ((response.status === 403 || response.status === 429) && reset) {
+                        message += ` (limit resets ${new Date(reset * 1000).toLocaleTimeString()})`;
                     }
-                    totalCount = data.total_count || 0;
-                    items.push(...(data.items || []));
-                    if (!data.items || data.items.length < 100) break;
+                    throw new Error(message);
                 }
-                return { items, total: totalCount };
+                return { items: data.items || [], total: data.total_count || 0 };
             }
 
             function toRow(item) {
@@ -705,7 +709,7 @@
                 if (loadedAt) {
                     parts.push(
                         total > rows.length
-                            ? `Showing ${rows.length} of ${total} results (search returns at most 1000)`
+                            ? `Showing ${rows.length} of ${total} results`
                             : `${rows.length} result${rows.length === 1 ? '' : 's'}`,
                     );
                     parts.push(`updated ${timeAgoShort(loadedAt)}`);
@@ -749,8 +753,12 @@
                                 .join('')}</tr>`,
                     )
                     .join('');
+                const more =
+                    rows.length < Math.min(total, SEARCH_LIMIT)
+                        ? `<div class="load-more"><button type="button" class="btn" id="loadMoreButton" ${loadingMore ? 'disabled' : ''}>${loadingMore ? 'Loading…' : 'Load 100 more'}</button></div>`
+                        : '';
                 $('results').innerHTML =
-                    `<div class="table-wrap"><table><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table></div>`;
+                    `<div class="table-wrap"><table><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table></div>${more}`;
             }
 
             function showError(message) {
@@ -780,6 +788,8 @@
                 rows = [];
                 total = 0;
                 loadedAt = null;
+                loadedPages = 0;
+                loadingMore = false;
                 showError('');
                 syncUrl();
                 render();
@@ -797,16 +807,38 @@
                 $('results').innerHTML =
                     '<div class="loading-state"><div class="spinner"></div>Loading…</div>';
                 try {
-                    const result = await fetchAllPages(query);
+                    const result = await fetchPage(query, 1);
                     if (seq !== requestSeq) return; // The user switched views while this loaded.
                     rows = result.items.map(toRow);
                     total = result.total;
+                    loadedPages = 1;
                     loadedAt = Date.now();
                 } catch (error) {
                     if (seq !== requestSeq) return;
                     showError(`Could not load ${TAB_LABELS[activeTab]}: ${error.message}`);
                     $('results').innerHTML = '';
                     return;
+                }
+                render();
+            }
+
+            async function loadMore() {
+                const view = activeView();
+                if (!view || loadingMore) return;
+                const seq = requestSeq;
+                loadingMore = true;
+                renderTable();
+                try {
+                    const result = await fetchPage(fullQuery(activeTab, view), loadedPages + 1);
+                    if (seq !== requestSeq) return;
+                    rows.push(...result.items.map(toRow));
+                    total = result.total;
+                    loadedPages++;
+                } catch (error) {
+                    if (seq !== requestSeq) return;
+                    showError(`Could not load more ${TAB_LABELS[activeTab]}: ${error.message}`);
+                } finally {
+                    if (seq === requestSeq) loadingMore = false;
                 }
                 render();
             }
@@ -1007,7 +1039,7 @@
                 $('viewName').value = view ? view.name : '';
                 $('viewQuery').value = source ? source.query : '';
                 $('viewQueryHint').textContent =
-                    `The tool adds is:${activeTab === 'prs' ? 'pr' : 'issue'}. Use repo:, org:, label:, author:, @me, @today-7d.`;
+                    `The tool adds is:${activeTab === 'prs' ? 'pr' : 'issue'}, and is:open when the query has no is: or state:. Use repo:, org:, label:, author:, @me, @today-7d.`;
                 const cols = source ? source.columns : DEFAULT_COLUMNS;
                 $('columnGrid').innerHTML = Object.entries(COLUMNS)
                     .map(
@@ -1116,6 +1148,7 @@
             $('results').addEventListener('click', (e) => {
                 const button = e.target.closest('[data-sort]');
                 if (button) sortBy(button.dataset.sort);
+                if (e.target.closest('#loadMoreButton')) loadMore();
             });
             $('editViewButton').addEventListener('click', () => openViewEditor(activeView()));
             $('refreshButton').addEventListener('click', refresh);
