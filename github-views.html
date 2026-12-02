@@ -193,6 +193,10 @@
                 overflow-wrap: anywhere;
             }
 
+            #status.stale {
+                color: var(--color-attention-fg);
+            }
+
             .load-more {
                 display: flex;
                 justify-content: center;
@@ -464,6 +468,9 @@
         <script>
             const CONFIG_KEY = 'github_views_config';
             const AUTO_REFRESH_KEY = 'github_views_auto_refresh';
+            const RESULTS_KEY = 'github_views_results';
+            const RESULTS_MAX = 20; // Cached result sets to keep; the oldest go first.
+            const STALE_MS = 5 * 60 * 1000;
             const SEARCH_LIMIT = 1000; // The search API returns at most 1000 results.
 
             const COLUMNS = {
@@ -717,7 +724,10 @@
                     );
                     parts.push(`updated ${timeAgoShort(loadedAt)}`);
                 }
+                const stale = Boolean(loadedAt) && Date.now() - loadedAt > STALE_MS;
+                if (stale) parts.push('may be out of date, click Refresh');
                 $('status').textContent = parts.join(' · ') || 'Not loaded';
+                $('status').classList.toggle('stale', stale);
             }
 
             function renderTable() {
@@ -786,7 +796,34 @@
                 window.history.replaceState({}, '', url);
             }
 
-            async function loadView() {
+            function cacheKey(view) {
+                return `${activeTab}:${view.query}`;
+            }
+
+            function readCache() {
+                try {
+                    return JSON.parse(localStorage.getItem(RESULTS_KEY)) || {};
+                } catch {
+                    return {};
+                }
+            }
+
+            function writeCache(view) {
+                const cache = readCache();
+                cache[cacheKey(view)] = { rows, total, loadedPages, loadedAt };
+                const keys = Object.keys(cache).sort(
+                    (a, b) => cache[b].loadedAt - cache[a].loadedAt,
+                );
+                for (const key of keys.slice(RESULTS_MAX)) delete cache[key];
+                try {
+                    localStorage.setItem(RESULTS_KEY, JSON.stringify(cache));
+                } catch {
+                    // Storage is full. The results still show; they just aren't kept.
+                }
+            }
+
+            // Shows cached results when there are any, unless fresh is set.
+            async function loadView(fresh = false) {
                 const view = activeView();
                 rows = [];
                 total = 0;
@@ -807,6 +844,12 @@
                     return;
                 }
                 const seq = ++requestSeq;
+                const cached = !fresh && readCache()[cacheKey(view)];
+                if (cached) {
+                    ({ rows, total, loadedPages, loadedAt } = cached);
+                    render();
+                    return;
+                }
                 $('results').innerHTML =
                     '<div class="loading-state"><div class="spinner"></div>Loading…</div>';
                 try {
@@ -816,6 +859,7 @@
                     total = result.total;
                     loadedPages = 1;
                     loadedAt = Date.now();
+                    writeCache(view);
                 } catch (error) {
                     if (seq !== requestSeq) return;
                     showError(`Could not load ${TAB_LABELS[activeTab]}: ${error.message}`);
@@ -837,6 +881,7 @@
                     rows.push(...result.items.map(toRow));
                     total = result.total;
                     loadedPages++;
+                    writeCache(view);
                 } catch (error) {
                     if (seq !== requestSeq) return;
                     showError(`Could not load more ${TAB_LABELS[activeTab]}: ${error.message}`);
@@ -872,7 +917,7 @@
                 } else {
                     adhocView = makeView('adhoc', 'Ad hoc', query);
                 }
-                loadView();
+                loadView(Boolean(query));
             }
 
             function sortBy(key) {
@@ -1136,7 +1181,7 @@
             // ---- Wiring ----
 
             function refresh() {
-                loadView();
+                loadView(true);
             }
 
             $('tabs').addEventListener('click', (e) => {
@@ -1202,6 +1247,7 @@
 
             syncTokenState();
             loadView();
+            setInterval(renderStatus, 60 * 1000); // Keeps "updated … ago" and the stale note current.
         </script>
     </body>
 </html>

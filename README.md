@@ -96,7 +96,8 @@ Saved GitHub search queries across repos, shown as sortable tables.
   "Save as view" keeps it
 - Suggests label names after `label:` when the query has a `repo:`
 - Choose the columns and click a header to sort; each view remembers its sort
-- Views are saved in your browser; results are always fetched fresh
+- Views and their last results are saved in your browser; reopening the page shows the saved
+  results and marks them as out of date after 5 minutes, without a new request
 - Export and import views as JSON
 - Auto-refresh every 5 minutes
 - Uses the shared GitHub token
