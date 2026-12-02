@@ -534,7 +534,7 @@
             let activeViewId = getQueryParam('view');
             // An unsaved view for a query typed in the query bar. Null when a saved view is active.
             let adhocView = getQueryParam('q')
-                ? makeView('adhoc', 'Ad hoc', getQueryParam('q'))
+                ? makeView('adhoc', 'Ad hoc', withOpen(getQueryParam('q')))
                 : null;
             let rows = [];
             let total = 0;
@@ -597,10 +597,13 @@
             }
 
             // Adds is:open unless the query already sets is: or state:.
+            function withOpen(query) {
+                query = query.trim();
+                return !query || /(^|\s)-?(is|state):/i.test(query) ? query : `${query} is:open`;
+            }
+
             function fullQuery(tab, view) {
-                const query = expandDates(view.query.trim());
-                const state = /(^|\s)-?(is|state):/i.test(query) ? '' : ' is:open';
-                return `is:${tab === 'prs' ? 'pr' : 'issue'}${state} ${query}`;
+                return `is:${tab === 'prs' ? 'pr' : 'issue'} ${expandDates(withOpen(view.query))}`;
             }
 
             // Fetches one page of 100 results. Returns { items, total }.
@@ -859,7 +862,8 @@
 
             // An empty query goes back to the saved views.
             function runAdhoc(query) {
-                query = query.trim();
+                query = withOpen(query);
+                $('adhocInput').value = query;
                 if (!query) {
                     if (!adhocView) return;
                     adhocView = null;
@@ -1037,7 +1041,7 @@
                 editing = { tab: activeTab, view, source };
                 $('viewModalTitle').textContent = view ? 'Edit view' : 'New view';
                 $('viewName').value = view ? view.name : '';
-                $('viewQuery').value = source ? source.query : '';
+                $('viewQuery').value = source ? withOpen(source.query) : '';
                 $('viewQueryHint').textContent =
                     `The tool adds is:${activeTab === 'prs' ? 'pr' : 'issue'}, and is:open when the query has no is: or state:. Use repo:, org:, label:, author:, @me, @today-7d.`;
                 const cols = source ? source.columns : DEFAULT_COLUMNS;
@@ -1053,7 +1057,7 @@
 
             function saveViewFromEditor() {
                 const name = $('viewName').value.trim();
-                const query = $('viewQuery').value.trim();
+                const query = withOpen($('viewQuery').value);
                 if (!name || !query) {
                     showToast('Name and query are required', 'warning');
                     return;
