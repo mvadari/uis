@@ -2593,6 +2593,7 @@
             const MANUALLY_TOGGLED_KEY = 'github_pr_manually_toggled';
             const CACHE_KEY = 'github_pr_cache';
             const SEARCH_BLOCKED_KEY = 'github_search_blocked_until';
+            const SECONDARY_LIMIT_WAIT = 5 * 60 * 1000;
             const CACHE_TIMESTAMP_KEY = 'github_pr_cache_timestamp';
             const NOTES_KEY = 'github_pr_notes';
             const FLAGGED_KEY = 'github_pr_flagged';
@@ -3726,16 +3727,25 @@
                         );
                         error.request = `GET /search/issues?q=${decodeURIComponent(query.replace(/\+/g, ' '))}&page=${page}`;
                         // Which limit was hit (search is 30/min, core is 5,000/hr) and when it resets.
+                        // The secondary limit (too many requests in a short time) sends the same
+                        // headers, but its x-ratelimit-reset is the primary window's; it lasts until
+                        // Retry-After, or a few minutes when GitHub omits that.
                         const resource = response.headers.get('x-ratelimit-resource');
                         const reset = Number(response.headers.get('x-ratelimit-reset'));
                         if (resource && (response.status === 403 || response.status === 429)) {
-                            const resets = reset
-                                ? new Date(reset * 1000).toLocaleTimeString()
-                                : '?';
-                            error.request += ` [${resource} limit, resets ${resets}]`;
+                            const secondary = /secondary rate limit/i.test(data.message);
+                            const retryAfter = Number(response.headers.get('retry-after'));
+                            const until = secondary
+                                ? Date.now() +
+                                  (retryAfter ? retryAfter * 1000 : SECONDARY_LIMIT_WAIT)
+                                : reset * 1000;
+                            const resets = until ? new Date(until).toLocaleTimeString() : '?';
+                            error.request += secondary
+                                ? ` [secondary limit, retry after ${resets}]`
+                                : ` [${resource} limit, resets ${resets}]`;
                             // Shared by every tab and reload: stop sending requests until it resets.
-                            if (resource === 'search' && reset)
-                                localStorage.setItem(SEARCH_BLOCKED_KEY, String(reset * 1000));
+                            if ((resource === 'search' || secondary) && until)
+                                localStorage.setItem(SEARCH_BLOCKED_KEY, String(until));
                         }
                         throw error;
                     }
@@ -3903,7 +3913,7 @@
                 if (blockedUntil > Date.now()) {
                     // Each refresh sends one search request per query, so retrying now only fails.
                     document.getElementById('error').innerHTML =
-                        `<div class="error">🚫 <strong>Search limit reached</strong><br>GitHub allows 30 search requests per minute, and each refresh sends one per query. Showing cached PRs; refresh again after ${new Date(blockedUntil).toLocaleTimeString()}.</div>`;
+                        `<div class="error">🚫 <strong>Search limit reached</strong><br>GitHub is refusing search requests from your account for now. Showing cached PRs; refresh again after ${new Date(blockedUntil).toLocaleTimeString()}.</div>`;
                     return;
                 }
 
@@ -3966,9 +3976,9 @@
                         );
                     }
 
-                    // Fetch all queries in parallel for speed
-                    const results = await Promise.all(
-                        queries.map((query) => fetchAllPages(query, headers)),
+                    // A few at a time: a burst of parallel searches trips GitHub's secondary limit.
+                    const results = await mapWithConcurrency(queries, 2, (query) =>
+                        fetchAllPages(query, headers),
                     );
                     updateSearchWarning(
                         results,
@@ -4059,7 +4069,13 @@
                     console.error('Load failed:', error.message, error.request || '');
 
                     // Provide helpful error messages
-                    if (error.message.includes('rate limit')) {
+                    if (error.message.includes('secondary rate limit')) {
+                        errorMessage =
+                            '🚫 <strong>Secondary Rate Limit</strong><br>GitHub blocks accounts that send too many requests in a short time, separately from the 30-per-minute search quota. Wait a few minutes before you refresh.' +
+                            (error.request
+                                ? `<br><br>Failed request: <code>${escapeHtml(error.request)}</code>`
+                                : '');
+                    } else if (error.message.includes('rate limit')) {
                         errorMessage =
                             '🚫 <strong>API Rate Limit Exceeded</strong><br>Please wait a few minutes before trying again. With a valid token, you get 5,000 requests per hour (search: 30 per minute).' +
                             (error.request
