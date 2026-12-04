@@ -1229,12 +1229,14 @@
                     `<span class="vversion ${v === newest ? 'newest' : ''}" style="color: ${colors.get(v)}">${escapeHtml(text)}</span>`;
 
                 title.textContent = `UNL validators (${unl.size}, from ${UNL_PUBLISHERS[networkId]})`;
-                note.innerHTML = `${[...colors.keys()]
+                const versionTip =
+                    'On first load, versions come from the VHS (data.xrpl.org). After that, they come from live validations, which replace the VHS value.';
+                note.innerHTML = `<span data-tip="${escapeHtml(versionTip)}">${[...colors.keys()]
                     .map((v) => {
                         const pct = Math.round((counts.get(v) / health.length) * 100);
                         return versionTag(v, `${v} ×${counts.get(v)} (${pct}%)`);
                     })
-                    .join(' ')} · Agreement over the last ${settledCount} ledgers`;
+                    .join(' ')} ⓘ</span> · Agreement over the last ${settledCount} ledgers`;
                 el.innerHTML = `<div class="validator-grid">${health
                     .map((r) => {
                         const name = r.entry?.domain || 'Unknown domain';
