@@ -473,6 +473,13 @@
             const STALE_MS = 5 * 60 * 1000;
             const SEARCH_LIMIT = 1000; // The search API returns at most 1000 results.
 
+            const REVIEW_LABELS = {
+                APPROVED: 'Approved',
+                CHANGES_REQUESTED: 'Changes requested',
+                REVIEW_REQUIRED: 'Review required',
+                NONE: 'No review',
+            };
+
             const COLUMNS = {
                 repo: { label: 'Repo', sort: (r) => r.repo.toLowerCase(), render: renderRepo },
                 title: { label: 'Title', sort: (r) => r.title.toLowerCase(), render: renderTitle },
@@ -507,6 +514,11 @@
                     sort: (r) => r.updated,
                     render: (r) =>
                         `<span class="nowrap muted">${escapeHtml(timeAgoShort(r.updated))}</span>`,
+                },
+                review: {
+                    label: 'Review',
+                    sort: (r) => r.review,
+                    render: (r) => escapeHtml(REVIEW_LABELS[r.review] || ''),
                 },
                 state: {
                     label: 'State',
@@ -627,7 +639,32 @@
                     }
                     throw new Error(message);
                 }
-                return { items: data.items || [], total: data.total_count || 0 };
+                const items = data.items || [];
+                await addReviewDecisions(items);
+                return { items, total: data.total_count || 0 };
+            }
+
+            // The search API omits review state, so one GraphQL call looks it up for the page's
+            // PRs. It needs a token. On failure the Review column stays empty.
+            async function addReviewDecisions(items) {
+                const prs = items.filter((i) => i.pull_request && i.node_id);
+                if (!prs.length || !getGitHubToken()) return;
+                try {
+                    const response = await fetch('https://api.github.com/graphql', {
+                        method: 'POST',
+                        headers: githubHeaders(),
+                        body: JSON.stringify({
+                            query: 'query($ids:[ID!]!){nodes(ids:$ids){...on PullRequest{id reviewDecision}}}',
+                            variables: { ids: prs.map((i) => i.node_id) },
+                        }),
+                    });
+                    const nodes = (await response.json()).data.nodes;
+                    const decisions = new Map(nodes.filter(Boolean).map((n) => [n.id, n]));
+                    for (const item of prs) {
+                        const node = decisions.get(item.node_id);
+                        if (node) item.review = node.reviewDecision || 'NONE';
+                    }
+                } catch {}
             }
 
             function toRow(item) {
@@ -654,6 +691,7 @@
                     created: new Date(item.created_at).getTime(),
                     updated: new Date(item.updated_at).getTime(),
                     state,
+                    review: item.review || '',
                 };
             }
 

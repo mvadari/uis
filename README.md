@@ -95,7 +95,8 @@ Saved GitHub search queries across repos, shown as sortable tables.
 - Type a one-off query in the query bar without saving a view; the `?q=` link reruns it, and
   "Save as view" keeps it
 - Suggests label names after `label:` when the query has a `repo:`
-- Choose the columns and click a header to sort; each view remembers its sort
+- Choose the columns and click a header to sort; each view remembers its sort. The Review column
+  (approved, changes requested, review required) needs a GitHub token
 - Views and their last results are saved in your browser; reopening the page shows the saved
   results and marks them as out of date after 5 minutes, without a new request
 - Export and import views as JSON
