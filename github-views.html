@@ -394,6 +394,7 @@
                     <label class="auto-refresh-toggle" title="Reload every 5 minutes"
                         ><input type="checkbox" id="autoRefresh" /> Auto-refresh</label
                     >
+                    <button class="btn" id="columnsButton" type="button">Columns</button>
                     <button class="btn" id="editViewButton" type="button">Edit view</button>
                     <button class="btn btn-primary" id="refreshButton" type="button">
                         Refresh
@@ -448,10 +449,6 @@
                         </div>
                         <div class="muted" id="viewQueryHint"></div>
                     </div>
-                    <div class="form-row">
-                        <div class="form-label">Columns</div>
-                        <div class="column-grid" id="columnGrid"></div>
-                    </div>
                 </div>
                 <div class="modal-footer">
                     <button class="btn btn-danger" id="deleteViewButton" type="button">
@@ -464,9 +461,34 @@
             </div>
         </div>
 
+        <div class="modal" id="columnsModal">
+            <div class="modal-content">
+                <div class="modal-header">
+                    <h2 class="modal-title">Columns</h2>
+                    <button class="modal-close" id="closeColumnsModal" type="button">
+                        &times;
+                    </button>
+                </div>
+                <div class="modal-body">
+                    <p class="muted">
+                        Shown in every view. Review, CI and Mergeable need a token and apply to pull
+                        requests only.
+                    </p>
+                    <div class="column-grid" id="columnGrid"></div>
+                </div>
+                <div class="modal-footer">
+                    <span class="spacer"></span>
+                    <button class="btn btn-primary" id="saveColumnsButton" type="button">
+                        Save
+                    </button>
+                </div>
+            </div>
+        </div>
+
         <script src="shared-utils.js"></script>
         <script>
             const CONFIG_KEY = 'github_views_config';
+            const COLUMNS_KEY = 'github_views_columns';
             const AUTO_REFRESH_KEY = 'github_views_auto_refresh';
             const RESULTS_KEY = 'github_views_results';
             const RESULTS_MAX = 20; // Cached result sets to keep; the oldest go first.
@@ -478,6 +500,21 @@
                 CHANGES_REQUESTED: 'Changes requested',
                 REVIEW_REQUIRED: 'Review required',
                 NONE: 'No review',
+            };
+
+            const CI_LABELS = {
+                SUCCESS: 'Passing',
+                FAILURE: 'Failing',
+                ERROR: 'Failing',
+                PENDING: 'Pending',
+                EXPECTED: 'Pending',
+                NONE: 'No checks',
+            };
+
+            const MERGEABLE_LABELS = {
+                MERGEABLE: 'Yes',
+                CONFLICTING: 'Conflicts',
+                UNKNOWN: 'Checking',
             };
 
             const COLUMNS = {
@@ -517,8 +554,25 @@
                 },
                 review: {
                     label: 'Review',
+                    prOnly: true,
+                    graphql: 'reviewDecision',
                     sort: (r) => r.review,
                     render: (r) => escapeHtml(REVIEW_LABELS[r.review] || ''),
+                },
+                ci: {
+                    label: 'CI',
+                    prOnly: true,
+                    graphql:
+                        'commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }',
+                    sort: (r) => r.ci,
+                    render: (r) => escapeHtml(CI_LABELS[r.ci] || ''),
+                },
+                mergeable: {
+                    label: 'Mergeable',
+                    prOnly: true,
+                    graphql: 'mergeable',
+                    sort: (r) => r.mergeable,
+                    render: (r) => escapeHtml(MERGEABLE_LABELS[r.mergeable] || ''),
                 },
                 state: {
                     label: 'State',
@@ -528,12 +582,18 @@
             };
             const DEFAULT_COLUMNS = ['repo', 'title', 'author', 'labels', 'comments', 'updated'];
 
+            function loadColumns() {
+                const saved = Storage.get(COLUMNS_KEY);
+                const valid = Array.isArray(saved) ? saved.filter((c) => COLUMNS[c]) : [];
+                return valid.length ? valid : [...DEFAULT_COLUMNS];
+            }
+            let columns = loadColumns();
+
             function makeView(id, name, query) {
                 return {
                     id,
                     name,
                     query,
-                    columns: [...DEFAULT_COLUMNS],
                     sort: { key: 'updated', dir: 'desc' },
                 };
             }
@@ -571,7 +631,6 @@
                     typeof v.id === 'string' &&
                     typeof v.name === 'string' &&
                     typeof v.query === 'string' &&
-                    Array.isArray(v.columns) &&
                     v.sort &&
                     typeof v.sort.key === 'string'
                 );
@@ -581,9 +640,8 @@
             function parseConfig(data) {
                 if (!data || !Array.isArray(data.prs) || !Array.isArray(data.issues)) return null;
                 const clean = (list) =>
-                    list.filter(validView).map((v) => ({
+                    list.filter(validView).map(({ columns, ...v }) => ({
                         ...v,
-                        columns: v.columns.filter((c) => COLUMNS[c]),
                         sort: { key: v.sort.key, dir: v.sort.dir === 'asc' ? 'asc' : 'desc' },
                     }));
                 return { prs: clean(data.prs), issues: clean(data.issues) };
@@ -640,29 +698,37 @@
                     throw new Error(message);
                 }
                 const items = data.items || [];
-                await addReviewDecisions(items);
+                await addPrDetails(items);
                 return { items, total: data.total_count || 0 };
             }
 
-            // The search API omits review state, so one GraphQL call looks it up for the page's
-            // PRs. It needs a token. On failure the Review column stays empty.
-            async function addReviewDecisions(items) {
+            // The search API omits review, CI and merge state, so one GraphQL call looks up the
+            // selected columns' fields for the page's PRs. It needs a token. On failure those
+            // columns stay empty.
+            async function addPrDetails(items) {
                 const prs = items.filter((i) => i.pull_request && i.node_id);
-                if (!prs.length || !getGitHubToken()) return;
+                const fields = columns.map((c) => COLUMNS[c].graphql).filter(Boolean);
+                if (!prs.length || !fields.length || !getGitHubToken()) return;
                 try {
                     const response = await fetch('https://api.github.com/graphql', {
                         method: 'POST',
                         headers: githubHeaders(),
                         body: JSON.stringify({
-                            query: 'query($ids:[ID!]!){nodes(ids:$ids){...on PullRequest{id reviewDecision}}}',
+                            query: `query($ids:[ID!]!){nodes(ids:$ids){...on PullRequest{id ${fields.join(' ')}}}}`,
                             variables: { ids: prs.map((i) => i.node_id) },
                         }),
                     });
                     const nodes = (await response.json()).data.nodes;
-                    const decisions = new Map(nodes.filter(Boolean).map((n) => [n.id, n]));
+                    const details = new Map(nodes.filter(Boolean).map((n) => [n.id, n]));
                     for (const item of prs) {
-                        const node = decisions.get(item.node_id);
-                        if (node) item.review = node.reviewDecision || 'NONE';
+                        const node = details.get(item.node_id);
+                        if (!node) continue;
+                        item.review = node.reviewDecision || 'NONE';
+                        item.mergeable = node.mergeable;
+                        const commit = node.commits && node.commits.nodes[0];
+                        item.ci = commit
+                            ? (commit.commit.statusCheckRollup || { state: 'NONE' }).state
+                            : undefined;
                     }
                 } catch {}
             }
@@ -692,6 +758,8 @@
                     updated: new Date(item.updated_at).getTime(),
                     state,
                     review: item.review || '',
+                    ci: item.ci || '',
+                    mergeable: item.mergeable || '',
                 };
             }
 
@@ -780,7 +848,7 @@
                     $('results').innerHTML = '<div class="empty-state">No results.</div>';
                     return;
                 }
-                const cols = view.columns.filter((c) => COLUMNS[c]);
+                const cols = columns.filter((c) => !(activeTab === 'issues' && COLUMNS[c].prOnly));
                 const head = cols
                     .map((c) => {
                         const active = view.sort.key === c;
@@ -1121,7 +1189,7 @@
 
             // ---- View editor ----
 
-            // An ad hoc view opens as a new view with its query and columns filled in.
+            // An ad hoc view opens as a new view with its query filled in.
             function openViewEditor(view) {
                 const source = view;
                 if (view === adhocView) view = null;
@@ -1131,15 +1199,35 @@
                 $('viewQuery').value = source ? withOpen(source.query) : '';
                 $('viewQueryHint').textContent =
                     `The tool adds is:${activeTab === 'prs' ? 'pr' : 'issue'}, and is:open when the query has no is: or state:. Use repo:, org:, label:, author:, @me, @today-7d.`;
-                const cols = source ? source.columns : DEFAULT_COLUMNS;
+                $('deleteViewButton').hidden = !view;
+                Modal.open('viewModal');
+            }
+
+            function openColumnsEditor() {
                 $('columnGrid').innerHTML = Object.entries(COLUMNS)
                     .map(
                         ([key, col]) =>
-                            `<label><input type="checkbox" value="${key}" ${cols.includes(key) ? 'checked' : ''} /> ${col.label}</label>`,
+                            `<label><input type="checkbox" value="${key}" ${columns.includes(key) ? 'checked' : ''} /> ${col.label}</label>`,
                     )
                     .join('');
-                $('deleteViewButton').hidden = !view;
-                Modal.open('viewModal');
+                Modal.open('columnsModal');
+            }
+
+            function saveColumns() {
+                const picked = [...$('columnGrid').querySelectorAll('input:checked')].map(
+                    (i) => i.value,
+                );
+                if (!picked.length) {
+                    showToast('Pick at least one column', 'warning');
+                    return;
+                }
+                // Cached rows lack data for newly selected GraphQL columns, so reload for those.
+                const needsLoad = picked.some((c) => COLUMNS[c].graphql && !columns.includes(c));
+                columns = picked;
+                Storage.set(COLUMNS_KEY, columns);
+                Modal.close('columnsModal');
+                if (needsLoad) loadView(true);
+                else render();
             }
 
             function saveViewFromEditor() {
@@ -1149,19 +1237,11 @@
                     showToast('Name and query are required', 'warning');
                     return;
                 }
-                const columns = [...$('columnGrid').querySelectorAll('input:checked')].map(
-                    (i) => i.value,
-                );
-                if (!columns.length) {
-                    showToast('Pick at least one column', 'warning');
-                    return;
-                }
                 let view = editing.view;
                 if (view) {
-                    Object.assign(view, { name, query, columns });
+                    Object.assign(view, { name, query });
                 } else {
                     view = makeView(`v${Date.now().toString(36)}`, name, query);
-                    view.columns = columns;
                     if (editing.source) view.sort = { ...editing.source.sort };
                     config[editing.tab].push(view);
                 }
@@ -1243,6 +1323,9 @@
             });
             $('editViewButton').addEventListener('click', () => openViewEditor(activeView()));
             $('refreshButton').addEventListener('click', refresh);
+            $('columnsButton').addEventListener('click', openColumnsEditor);
+            $('saveColumnsButton').addEventListener('click', saveColumns);
+            $('closeColumnsModal').addEventListener('click', () => Modal.close('columnsModal'));
             $('saveViewButton').addEventListener('click', saveViewFromEditor);
             $('deleteViewButton').addEventListener('click', deleteViewFromEditor);
             $('cancelViewButton').addEventListener('click', () => Modal.close('viewModal'));
