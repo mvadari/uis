@@ -825,6 +825,10 @@
             // Shows cached results when there are any, unless fresh is set.
             async function loadView(fresh = false) {
                 const view = activeView();
+                // A saved view fills the query box so it can be edited and run as an ad hoc query.
+                // A refresh keeps whatever the user is typing.
+                if (!fresh && view !== adhocView)
+                    $('adhocInput').value = view ? withOpen(view.query) : '';
                 rows = [];
                 total = 0;
                 loadedAt = null;
